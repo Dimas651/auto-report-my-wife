@@ -1,0 +1,6 @@
+{
+  "name": "Trial Report Builder",
+  "description": "Aplikasi penyusunan laporan trial R&D berbasis logbook untuk produk baru, evaluasi masalah produk existing, dan rekomposisi bahan dengan bantuan AI serta ekspor PDF A4.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
