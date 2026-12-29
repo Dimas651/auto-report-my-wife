@@ -50,6 +50,14 @@ function mapGeminiError(err: unknown): HandlerResult {
 
   console.error('Gemini API error detail:', detail);
 
+  if (lower.includes('endpoint not supported')) {
+    return {
+      status: 502,
+      body: {
+        error: `Endpoint Gemini tidak didukung oleh tipe API key/proyek ini. Detail: ${detail}`,
+      },
+    };
+  }
   if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403')) {
     return {
       status: 403,
@@ -77,16 +85,74 @@ function mapGeminiError(err: unknown): HandlerResult {
   return {status: 500, body: {error: detail}};
 }
 
+function isEndpointUnsupportedError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  const lower = message.toLowerCase();
+  return lower.includes('endpoint not supported') || lower.includes('interactions');
+}
+
 async function callGeminiText(systemInstruction: string, prompt: string): Promise<string> {
   const ai = getGeminiClient();
-  const interaction = await ai.interactions.create({
-    model: 'gemini-helium',
-    system_instruction: systemInstruction,
-    input: prompt,
-    generation_config: {thinking_level: 'low'},
-    store: false,
-  });
-  return (interaction.output_text ?? '').trim();
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction: systemInstruction,
+      input: prompt,
+      generation_config: {thinking_level: 'low'},
+      store: false,
+    });
+    return (interaction.output_text ?? '').trim();
+  } catch (err) {
+    if (!isEndpointUnsupportedError(err)) {
+      throw err;
+    }
+    const response = await ai.models.generateContent({
+      model: 'gemini-helium',
+      contents: prompt,
+      config: {systemInstruction},
+    });
+    return (response.text ?? '').trim();
+  }
+}
+
+async function callGeminiMultimodal(
+  images: Array<{data: string; mimeType: string}>,
+  promptText: string
+): Promise<string> {
+  const ai = getGeminiClient();
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: [
+        ...images.map((img) => ({
+          type: 'image' as const,
+          mime_type: img.mimeType || 'image/jpeg',
+          data: img.data,
+        })),
+        {type: 'text' as const, text: promptText},
+      ],
+      generation_config: {thinking_level: 'low'},
+      store: false,
+    });
+    return (interaction.output_text ?? '').trim();
+  } catch (err) {
+    if (!isEndpointUnsupportedError(err)) {
+      throw err;
+    }
+    const response = await ai.models.generateContent({
+      model: 'gemini-helium',
+      contents: [
+        ...images.map((img) => ({
+          inlineData: {
+            mimeType: img.mimeType || 'image/jpeg',
+            data: img.data,
+          },
+        })),
+        {text: promptText},
+      ],
+    });
+    return (response.text ?? '').trim();
+  }
 }
 
 export async function handleExpandBackground(rawBody: unknown): Promise<HandlerResult> {
@@ -305,27 +371,12 @@ export async function handleExtractParameters(rawBody: unknown): Promise<Handler
       return {status: 400, body: {error: 'Format foto parameter tidak valid.'}};
     }
 
-    const ai = getGeminiClient();
     const promptText =
       language === 'en'
         ? 'Read all visible machine/extruder/blown-film processing parameters from these panel photos (such as Cylinder/Zone temperatures PV/SV, Die Head, Filter Head, Screen, Main Motor Speed, Blower Speed, Gravimetric Output/Width Control, Pressure, Current). Output a concise plain-text list using "Parameter: Value" per line. If a reading is blurry or unreadable, mark it as "(kurang terbaca)". Do not invent numbers.'
         : 'Baca semua angka parameter mesin (extruder/pelletizing/blown film) yang terlihat jelas dari foto panel ini (misalnya suhu Cylinder/Barrel/Zone PV/SV, Die Head, Filter Head, Speed Motor/Screw, Blower, Pressure, Current, Output, Lebar/Width). Tulis daftar singkat teks biasa dengan format "Parameter: Nilai" per baris. Jika angka buram/tidak terbaca, tulis "(kurang terbaca)". Jangan mengarang angka.';
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: [
-        ...validImages.map((img) => ({
-          type: 'image' as const,
-          mime_type: img.mimeType || 'image/jpeg',
-          data: img.data,
-        })),
-        {type: 'text' as const, text: promptText},
-      ],
-      generation_config: {thinking_level: 'low'},
-      store: false,
-    });
-
-    const text = (interaction.output_text ?? '').trim();
+    const text = await callGeminiMultimodal(validImages, promptText);
     if (!text) {
       return {status: 502, body: {error: 'Tidak ada parameter yang berhasil dibaca dari foto.'}};
     }
