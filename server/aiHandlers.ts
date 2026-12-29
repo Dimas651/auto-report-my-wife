@@ -23,7 +23,8 @@ const CATEGORY_CONTEXT: Record<TrialCategory, {en: string; id: string}> = {
 };
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const rawKey = process.env.GEMINI_API_KEY ?? '';
+  const apiKey = rawKey.trim().replace(/^['"]|['"]$/g, '');
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY belum dikonfigurasi pada environment server.');
   }
@@ -33,14 +34,27 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+function sanitizeErrorDetail(message: string): string {
+  return message
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[HIDDEN_KEY]')
+    .replace(/AQ\.[0-9A-Za-z._-]{10,}/g, '[HIDDEN_KEY]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220);
+}
+
 function mapGeminiError(err: unknown): HandlerResult {
   const message = err instanceof Error ? err.message : 'Terjadi kesalahan saat memanggil layanan AI.';
   const lower = message.toLowerCase();
+  const detail = sanitizeErrorDetail(message);
+
+  console.error('Gemini API error detail:', detail);
+
   if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403')) {
     return {
       status: 403,
       body: {
-        error: 'Kunci API tidak valid atau tidak memiliki izin. Silakan periksa konfigurasi GEMINI_API_KEY di hosting Anda.',
+        error: `Kunci API tidak valid atau tidak memiliki izin. Periksa nilai GEMINI_API_KEY di Netlify (pastikan tanpa spasi/tanda kutip dan API key aktif). Detail: ${detail}`,
       },
     };
   }
@@ -48,7 +62,7 @@ function mapGeminiError(err: unknown): HandlerResult {
     return {
       status: 429,
       body: {
-        error: 'Kuota layanan AI sedang penuh. Coba beberapa saat lagi atau periksa paket API key Anda.',
+        error: `Kuota layanan AI sedang penuh. Coba beberapa saat lagi atau periksa paket API key Anda. Detail: ${detail}`,
       },
     };
   }
@@ -60,8 +74,7 @@ function mapGeminiError(err: unknown): HandlerResult {
       },
     };
   }
-  console.error('Gemini API error:', err);
-  return {status: 500, body: {error: message}};
+  return {status: 500, body: {error: detail}};
 }
 
 async function callGeminiText(systemInstruction: string, prompt: string): Promise<string> {
