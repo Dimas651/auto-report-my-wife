@@ -81,6 +81,46 @@ export function ReportEditor({report, onChange}: ReportEditorProps) {
     patch({compositions: report.compositions.filter((c) => c.id !== id)});
   }
 
+  async function postAiJson(url: string, payload: unknown, fallbackError: string): Promise<string> {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+
+    const rawText = await res.text();
+    let data: {text?: string; error?: string} | null = null;
+    if (rawText.trim()) {
+      try {
+        data = JSON.parse(rawText) as {text?: string; error?: string};
+      } catch {
+        data = null;
+      }
+    }
+
+    if (!res.ok) {
+      if (data?.error) throw new Error(data.error);
+      if (res.status === 404) {
+        throw new Error(
+          'Endpoint AI tidak ditemukan (404). Pastikan aplikasi di-deploy lengkap dengan Netlify Functions & file netlify.toml, lalu set GEMINI_API_KEY di Environment Variables.'
+        );
+      }
+      if (res.status === 502 || res.status === 504) {
+        throw new Error('Server AI timeout atau sedang tidak merespons. Coba beberapa saat lagi.');
+      }
+      throw new Error(`${fallbackError} (HTTP ${res.status})`);
+    }
+
+    if (!data?.text) {
+      throw new Error(
+        data?.error ||
+          'Respons server AI kosong atau tidak valid. Pastikan backend/Netlify Function aktif dan GEMINI_API_KEY sudah diatur.'
+      );
+    }
+
+    return data.text;
+  }
+
   async function handleExpandBackground() {
     if (!report.backgroundBrief.trim()) {
       setAiError({
@@ -103,23 +143,19 @@ export function ReportEditor({report, onChange}: ReportEditorProps) {
         .filter(Boolean)
         .join(' | ');
 
-      const res = await fetch('/api/ai/expand-background', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
+      const text = await postAiJson(
+        '/api/ai/expand-background',
+        {
           category: report.category,
           brief: report.backgroundBrief,
           product: report.productName,
           machine: report.machine,
           language: report.language,
           compositionsSummary: compSummary,
-        }),
-      });
-      const data = (await res.json()) as {text?: string; error?: string};
-      if (!res.ok || !data.text) {
-        throw new Error(data.error || 'Gagal mengembangkan background dengan AI.');
-      }
-      patch({objectiveText: data.text});
+        },
+        'Gagal mengembangkan background dengan AI.'
+      );
+      patch({objectiveText: text});
     } catch (err) {
       setAiError({
         section: 'background',
@@ -148,22 +184,18 @@ export function ReportEditor({report, onChange}: ReportEditorProps) {
     setAiLoading(loadKey);
     try {
       const images = photos.slice(0, 6).map((p) => extractBase64Payload(p.dataUrl));
-      const res = await fetch('/api/ai/extract-parameters', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({images, language: report.language}),
-      });
-      const data = (await res.json()) as {text?: string; error?: string};
-      if (!res.ok || !data.text) {
-        throw new Error(data.error || 'Gagal membaca parameter dari foto.');
-      }
+      const text = await postAiJson(
+        '/api/ai/extract-parameters',
+        {images, language: report.language},
+        'Gagal membaca parameter dari foto.'
+      );
       if (targetCompId) {
         updateComposition(targetCompId, (c) => ({
           ...c,
-          parameterNote: c.parameterNote ? `${c.parameterNote}\n${data.text}` : data.text!,
+          parameterNote: c.parameterNote ? `${c.parameterNote}\n${text}` : text,
         }));
       } else {
-        patch({extractedParametersText: data.text});
+        patch({extractedParametersText: text});
       }
     } catch (err) {
       setAiError({
@@ -186,10 +218,9 @@ export function ReportEditor({report, onChange}: ReportEditorProps) {
     setAiError(null);
     setAiLoading(`result_${comp.id}`);
     try {
-      const res = await fetch('/api/ai/polish-result', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
+      const text = await postAiJson(
+        '/api/ai/polish-result',
+        {
           category: report.category,
           compositionName: comp.label,
           materials: comp.materials.map((m) => ({name: m.name, percent: m.percent})),
@@ -197,13 +228,10 @@ export function ReportEditor({report, onChange}: ReportEditorProps) {
           judgement: comp.judgement,
           metrics: comp.metrics.map((m) => ({label: m.label, value: m.value})),
           language: report.language,
-        }),
-      });
-      const data = (await res.json()) as {text?: string; error?: string};
-      if (!res.ok || !data.text) {
-        throw new Error(data.error || 'Gagal merapikan catatan hasil.');
-      }
-      updateComposition(comp.id, (c) => ({...c, resultText: data.text!}));
+        },
+        'Gagal merapikan catatan hasil.'
+      );
+      updateComposition(comp.id, (c) => ({...c, resultText: text}));
     } catch (err) {
       setAiError({
         section: `result_${comp.id}`,
@@ -218,10 +246,9 @@ export function ReportEditor({report, onChange}: ReportEditorProps) {
     setAiError(null);
     setAiLoading('conclusion');
     try {
-      const res = await fetch('/api/ai/generate-conclusion', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
+      const text = await postAiJson(
+        '/api/ai/generate-conclusion',
+        {
           category: report.category,
           objective: report.objectiveText || report.backgroundBrief,
           product: report.productName,
@@ -234,13 +261,10 @@ export function ReportEditor({report, onChange}: ReportEditorProps) {
             judgement: c.judgement,
             metrics: c.metrics.map((m) => ({label: m.label, value: m.value})),
           })),
-        }),
-      });
-      const data = (await res.json()) as {text?: string; error?: string};
-      if (!res.ok || !data.text) {
-        throw new Error(data.error || 'Gagal menyusun kesimpulan.');
-      }
-      patch({conclusionText: data.text});
+        },
+        'Gagal menyusun kesimpulan.'
+      );
+      patch({conclusionText: text});
     } catch (err) {
       setAiError({
         section: 'conclusion',
